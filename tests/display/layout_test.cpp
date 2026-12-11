@@ -20,6 +20,18 @@ static Bounds bounds(const uint8_t* pixels, int x0 = 0, int y0 = 0, int x1 = 128
   }
   return b;
 }
+// Bounds of unlit pixels (inverted text) within a region.
+static Bounds cleared(const uint8_t* pixels, int x0, int y0, int x1, int y1) {
+  Bounds b;
+  for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+    if (pixels[(y / 8) * 128 + x] & (1U << (y % 8))) continue;
+    if (x < b.left) b.left = x;
+    if (x > b.right) b.right = x;
+    if (y < b.top) b.top = y;
+    if (y > b.bottom) b.bottom = y;
+  }
+  return b;
+}
 static int absolute(int n) { return n < 0 ? -n : n; }
 static void centered(const Bounds& b, int x, int y, int w, int h) {
   assert(b.width() > 0 && b.height() > 0);
@@ -48,24 +60,25 @@ int main(int argc, char** argv) {
   oled.u8x8.display_info = &info;
   u8g2_SetupBuffer(&oled, pixels, 8, u8g2_ll_hvline_vertical_top_lsb, U8G2_R0);
 
-  // Measure rendered pixels of the old and chosen fonts, rather than font names.
-  for (const char* label : {"CueLink", "RUN", "Connected", "255.255.255.255"}) {
-    const bool header = strcmp(label, "CueLink") == 0 || strcmp(label, "RUN") == 0;
-    u8g2_SetFont(&oled, header ? u8g2_font_5x7_tr : u8g2_font_helvR10_tr);
+  // Measure rendered pixels of the old and chosen network fonts, rather than font names.
+  for (const char* label : {"Connected", "255.255.255.255"}) {
+    u8g2_SetFont(&oled, u8g2_font_helvR10_tr);
     const auto before = DisplayHome::measure(&oled, label);
-    u8g2_SetFont(&oled, header ? u8g2_font_7x13_tr : u8g2_font_helvR08_tr);
+    u8g2_SetFont(&oled, u8g2_font_helvR08_tr);
     const auto after = DisplayHome::measure(&oled, label);
-    assert(header ? after.height() * 100 == before.height() * 150
-                  : after.height() * 100 >= before.height() * 65 && after.height() * 100 <= before.height() * 75);
+    assert(after.height() * 100 >= before.height() * 65 && after.height() * 100 <= before.height() * 75);
     printf("%s: %d -> %d visible pixels, new width %d\n", label, before.height(), after.height(), after.width);
   }
 
+  // Inverted title bar: solid 128x12 bar; CueLink and RUN are cut out of it.
   memset(pixels, 0, 1024);
   DisplayHome::drawHeader(&oled);
-  const Bounds brand = bounds(pixels, 0, 0, 64, 14), run = bounds(pixels, 64, 0, 128, 14);
-  assert(brand.left == 4 && run.right == 123);
-  assert(brand.top == 4 && brand.top == run.top && brand.bottom == run.bottom);
-  assert(brand.height() == 9);
+  const Bounds bar = bounds(pixels, 0, 0, 128, 16);
+  assert(bar.left == 0 && bar.right == 127 && bar.top == 0 && bar.bottom == DisplayHome::headerHeight - 1);
+  const Bounds brand = cleared(pixels, 2, 1, 64, DisplayHome::headerHeight - 1);
+  const Bounds run = cleared(pixels, 64, 1, 126, DisplayHome::headerHeight - 1);
+  assert(brand.left == 4 && run.right == 123 && brand.bottom == run.bottom);
+  assert(brand.height() >= 8 && brand.top >= 2 && brand.bottom <= DisplayHome::headerHeight - 2);
 
   const char* states[] = {"Connected", "Connecting...", "Reconnecting...", "Offline"};
   const char* const labels[] = {"AB", "B2", "Long label", "gj"};
@@ -84,26 +97,42 @@ int main(int argc, char** argv) {
       for (const char* feedback : {"", "B1: 4 sent", "B1: Invalid config", "B2: No triggers", "Release buttons", "B4: Partial 1/4"}) {
         memset(pixels, 0, 1024);
         DisplayHome::draw(&oled, states[i], i == 0 ? "255.255.255.255" : "No IP",
-                          labels, pressed, feedback, 120);
-        const Bounds all = bounds(pixels);
-        assert(all.left == 4 && all.right == 123 && all.top == 4 && all.bottom == DisplayHome::holdTop);
-        assert(bounds(pixels, 0, 15, 128, 16).right == -1);
-        assert(bounds(pixels, 0, 26, 128, 27).right == -1);
-        assert(bounds(pixels, 0, 35, 128, 36).right == -1);
-        assert(bounds(pixels, 0, 45, 128, 46).right == -1);
-        assert(bounds(pixels, 0, 60, 128, 61).right == -1);
+                          labels, pressed, feedback, 0);
+        const Bounds below = bounds(pixels, 0, DisplayHome::headerHeight, 128, 64);
+        assert(below.left == 4 && below.right == 123 &&
+               below.bottom == DisplayHome::buttonTop + DisplayHome::buttonHeight - 1);
+        // Clear separating rows between header, state, IP, feedback and buttons.
+        for (int y : {DisplayHome::headerHeight, DisplayHome::headerHeight + 1, DisplayHome::ipTop + DisplayHome::ipHeight,
+                      DisplayHome::feedbackTop - 1, DisplayHome::buttonTop - 1})
+          assert(bounds(pixels, 0, y, 128, y + 1).right == -1);
         if (*feedback) {
           const Bounds detail = bounds(pixels, 0, DisplayHome::feedbackTop, 128,
                                        DisplayHome::feedbackTop + DisplayHome::feedbackHeight);
           assert(detail.height() >= 7 && detail.height() <= DisplayHome::feedbackHeight);
           centered(detail, 0, DisplayHome::feedbackTop, 128, DisplayHome::feedbackHeight);
         }
-        assert(bounds(pixels, 64, 0, 128, 14).height() == 9); // RUN remains present during feedback.
+        assert(cleared(pixels, 64, 1, 126, DisplayHome::headerHeight - 1).right == 123); // RUN stays during feedback.
+      }
+      // B4 hold: the band fills from the left with the text XOR-ed (still legible).
+      for (unsigned hold : {1U, 64U, 128U}) {
+        memset(pixels, 0, 1024);
+        DisplayHome::draw(&oled, states[i], "No IP", labels, pressed, "", hold);
+        const Bounds fill = bounds(pixels, 0, DisplayHome::feedbackTop, 128,
+                                   DisplayHome::feedbackTop + DisplayHome::feedbackHeight);
+        assert(fill.left == 0 && fill.top == DisplayHome::feedbackTop &&
+               fill.bottom == DisplayHome::feedbackTop + DisplayHome::feedbackHeight - 1);
+        if (hold == 128) {
+          assert(fill.right == 127);
+          assert(cleared(pixels, 0, DisplayHome::feedbackTop, 128,
+                         DisplayHome::feedbackTop + DisplayHome::feedbackHeight).height() >= 7);
+        }
+        assert(bounds(pixels, 0, DisplayHome::feedbackTop - 1, 128, DisplayHome::feedbackTop).right == -1);
+        assert(bounds(pixels, 0, DisplayHome::buttonTop - 1, 128, DisplayHome::buttonTop).right == -1);
       }
     }
     memset(pixels, 0, 1024);
     DisplayHome::draw(&oled, states[i], i == 0 ? "255.255.255.255" : "No IP", labels,
-                      1U << i, i == 0 ? "B1: 3 sent" : "", i == 2 ? 60 : 0);
+                      1U << i, i == 0 ? "B1: 3 sent" : "", i == 2 ? 70 : 0);
     if (argc > 1) { char name[32]; snprintf(name, sizeof(name), "state-%u", i); capture(pixels, argv[1], name); }
   }
 

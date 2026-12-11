@@ -21,7 +21,6 @@ class Display {
  private:
   void draw(const ButtonController& buttons, const Network& network,
             const Commands& commands, const AppConnection& app, uint32_t now);
-  void drawIndicators(const ButtonController& buttons, const Commands& commands, uint8_t y, uint8_t height = 19);
   U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled_{U8G2_R0, U8X8_PIN_NONE,
                                           Pins::scl, Pins::sda};
   uint8_t triggerDetail_ = 0;

@@ -9,9 +9,12 @@ namespace DisplayHome {
 constexpr int width = 128, height = 64, margin = 4;
 constexpr int buttonCount = 4, buttonGap = 4;
 constexpr int buttonWidth = (width - 2 * margin - (buttonCount - 1) * buttonGap) / buttonCount;
-constexpr int buttonTop = 46, buttonHeight = height - margin - buttonTop;
-constexpr int statusTop = 16, statusHeight = 10, ipTop = 27, ipHeight = 8;
-constexpr int feedbackTop = 36, feedbackHeight = 9, holdTop = 61;
+// Inverted title bar (shared look with diagnostics), Wi-Fi state, IP, a
+// feedback band that doubles as the B4 hold fill, then the button boxes.
+constexpr int headerHeight = 12;
+constexpr int statusTop = 14, statusHeight = 10, ipTop = 24, ipHeight = 8;
+constexpr int feedbackTop = 33, feedbackHeight = 10;
+constexpr int buttonTop = 45, buttonHeight = 18;
 
 struct TextMetrics {
   int left = 0, width = 0, ascent = 0, descent = 0;
@@ -64,12 +67,14 @@ inline void centeredLine(u8g2_t* oled, const char* value, int top, int rowHeight
 }
 
 inline void drawHeader(u8g2_t* oled) {
-  u8g2_SetFont(oled, u8g2_font_7x13_tr);
+  u8g2_SetDrawColor(oled, 1);
+  u8g2_DrawRBox(oled, 0, 0, width, headerHeight, 2);
+  u8g2_SetDrawColor(oled, 0);
+  u8g2_SetFont(oled, u8g2_font_helvB08_tr);
   const TextMetrics brand = measure(oled, "CueLink"), mode = measure(oled, "RUN");
-  const int baseline = margin + (brand.ascent > mode.ascent ? brand.ascent : mode.ascent);
-  u8g2_DrawStr(oled, margin - brand.left, baseline, "CueLink");
-  u8g2_DrawStr(oled, width - margin - mode.width - mode.left, baseline, "RUN");
-  u8g2_DrawHLine(oled, margin, 14, width - 2 * margin);
+  u8g2_DrawStr(oled, margin - brand.left, 10, "CueLink");
+  u8g2_DrawStr(oled, width - margin - mode.width - mode.left, 10, "RUN");
+  u8g2_SetDrawColor(oled, 1);
 }
 
 inline void drawNetwork(u8g2_t* oled, const char* state, const char* ip) {
@@ -97,21 +102,28 @@ inline void drawIndicator(u8g2_t* oled, unsigned index, const char* name, bool p
   u8g2_SetDrawColor(oled, 1);
 }
 
+// holdWidth (0..128) fills the feedback band left to right; XOR keeps its text legible.
 inline void draw(u8g2_t* oled, const char* state, const char* ip,
                  const char* const (&labels)[buttonCount], uint8_t pressed,
                  const char* feedback, unsigned holdWidth) {
   drawHeader(oled);
   drawNetwork(oled, state, ip);
-  if (feedback && *feedback) {
+  const char* band = feedback && *feedback ? feedback : holdWidth ? "Hold: diagnostics" : "";
+  if (*band) {
     u8g2_SetFont(oled, u8g2_font_6x10_tr);
     char line[32];
-    snprintf(line, sizeof(line), "%s", feedback);
+    snprintf(line, sizeof(line), "%s", band);
     while (strlen(line) && u8g2_GetStrWidth(oled, line) > width - 2 * margin)
       line[strlen(line) - 1] = '\0';
+    u8g2_SetFontMode(oled, 1);
     centeredLine(oled, line, feedbackTop, feedbackHeight);
+    u8g2_SetFontMode(oled, 0);
   }
-  if (holdWidth) u8g2_DrawHLine(oled, margin, holdTop,
-                               holdWidth > width - 2 * margin ? width - 2 * margin : holdWidth);
+  if (holdWidth) {
+    u8g2_SetDrawColor(oled, 2);
+    u8g2_DrawBox(oled, 0, feedbackTop, holdWidth > unsigned(width) ? width : holdWidth, feedbackHeight);
+    u8g2_SetDrawColor(oled, 1);
+  }
   for (unsigned i = 0; i < buttonCount; ++i)
     drawIndicator(oled, i, labels[i], pressed & (1U << i), buttonTop, buttonHeight);
 }

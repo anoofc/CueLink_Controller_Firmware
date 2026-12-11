@@ -15,7 +15,7 @@ esac
 c++ -std=c++11 -Wall -Wextra -Werror -Itests/host -Iinclude -c src/buttons.cpp -o "$out/buttons.o"
 c++ -std=c++11 -Wall -Wextra -Werror -Itests/network -Iinclude -c src/midi.cpp -o "$out/midi.o"
 mkdir -p .pio/display-review
-for test in layout boot; do
+for test in layout boot diag; do
   c++ -std=c++11 -Wall -Wextra -Werror -Iinclude -I"$lib/.." -c "tests/display/${test}_test.cpp" -o "$out/test.o"
   c++ "$strip_flag" "$out/test.o" "$out/buttons.o" "$out/midi.o" "$out/"u8*.o -o "$out/$test-test"
   "$out/$test-test" .pio/display-review

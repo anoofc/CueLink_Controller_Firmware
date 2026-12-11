@@ -1,6 +1,7 @@
 #include "serial_log.h"
 #include "display.h"
 #include "display_home.h"
+#include "display_diag.h"
 
 #include <Arduino.h>
 #include <Wire.h>
@@ -52,13 +53,6 @@ void Display::logStatus() const {
   else FirmwareSerial.println("[OLED] Unavailable; buttons remain active.");
 }
 
-void Display::drawIndicators(const ButtonController& buttons, const Commands& commands, uint8_t y, uint8_t height) {
-  for (uint8_t i = 0; i < ButtonController::count; ++i) {
-    DisplayHome::drawIndicator(oled_.getU8g2(), i,
-        commands.buttonValid(i) ? commands.mapping(i).label : "?", buttons.pressed(i), y, height);
-  }
-}
-
 void Display::draw(const ButtonController& buttons, const Network& network,
                     const Commands& commands, const AppConnection& app, uint32_t now) {
   oled_.clearBuffer();
@@ -84,165 +78,172 @@ void Display::draw(const ButtonController& buttons, const Network& network,
     if (buttons.waitingForRelease()) snprintf(feedback, sizeof(feedback), "Release buttons");
     else if (commands.feedbackActive()) commands.feedback(feedback, sizeof(feedback));
     DisplayHome::draw(oled_.getU8g2(), state, text, labels, pressed, feedback,
-                      (hold * (DisplayHome::width - 2 * DisplayHome::margin)) / ButtonController::holdMs);
+                      (hold * unsigned(DisplayHome::width)) / ButtonController::holdMs);
     return;
   }
 
-  // Diagnostics retain their existing page layout and controls.
-  oled_.setFont(u8g2_font_6x12_tr);
-  oled_.drawStr(4, 10, "CueLink");
-  oled_.setFont(u8g2_font_5x7_tr);
-  snprintf(text, sizeof(text), "DIAG %u/%u", buttons.page() + 1,
-           ButtonController::pageCount);
-  oled_.drawStr(74, 10, text);
-  oled_.setFont(u8g2_font_6x12_tr);
-  oled_.drawHLine(4, 13, 120);
+  // Diagnostics: same pages, controls and data; shared title/row/footer layout.
+  u8g2_t* u8g2 = oled_.getU8g2();
+  DisplayDiag::begin(u8g2);
+  const uint8_t page = buttons.page();
+  char title[24], value[40];
+  const char* hint = "";
+  snprintf(title, sizeof(title), "DIAGNOSTICS");
 
-  if (buttons.page() == 0) {
-    oled_.drawStr(4, 25, "LIVE BUTTONS");
-    drawIndicators(buttons, commands, 29);
-  } else if (buttons.page() == 1) {
-    oled_.setFont(u8g2_font_6x10_tr);
-    // Counters are run-mode short events only; navigation never increments them.
+  if (page == 0) {
+    snprintf(title, sizeof(title), "LIVE BUTTONS");
     for (uint8_t i = 0; i < ButtonController::count; ++i) {
-      snprintf(text, sizeof(text), "B%u %lu", i + 1,
-               static_cast<unsigned long>(buttons.shortPresses(i)));
-      oled_.drawStr(4, 24 + i * 10, text);
+      DisplayHome::drawIndicator(u8g2, i, commands.buttonValid(i) ? commands.mapping(i).label : "?",
+                                 buttons.pressed(i), 16, 24);
+      snprintf(value, sizeof(value), "B%u", i + 1);
+      u8g2_SetFont(u8g2, u8g2_font_5x7_tr);
+      const int x = DisplayHome::margin + i * (DisplayHome::buttonWidth + DisplayHome::buttonGap);
+      const DisplayHome::TextMetrics m = DisplayHome::measure(u8g2, value);
+      u8g2_DrawStr(u8g2, x + (DisplayHome::buttonWidth - m.width) / 2 - m.left, 50, value);
     }
-    oled_.setFont(u8g2_font_5x7_tr);
-    oled_.drawStr(89, 24, "SHORT");
-    oled_.drawStr(89, 34, "RUN");
-  } else if (buttons.page() == 2) {
+  } else if (page == 1) {
+    // Counters are run-mode short events only; navigation never increments them.
+    snprintf(title, sizeof(title), "SHORT PRESSES");
+    for (uint8_t i = 0; i < ButtonController::count; ++i) {
+      snprintf(text, sizeof(text), "B%u %.10s", i + 1, commands.buttonValid(i) ? commands.mapping(i).label : "?");
+      snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(buttons.shortPresses(i)));
+      DisplayDiag::drawRow(u8g2, i, text, value);
+    }
+  } else if (page == 2) {
+    snprintf(title, sizeof(title), "SYSTEM");
     const uint64_t seconds = uptimeMs_ / 1000;
-    snprintf(text, sizeof(text), "Up %luh %02lum %02lus",
+    snprintf(value, sizeof(value), "%luh %02lum %02lus",
              static_cast<unsigned long>(seconds / 3600),
              static_cast<unsigned long>((seconds / 60) % 60),
              static_cast<unsigned long>(seconds % 60));
-    oled_.drawStr(4, 26, text);
-    snprintf(text, sizeof(text), "FW %s", firmwareVersion);
-    oled_.drawStr(4, 38, text);
-    snprintf(text, sizeof(text), "Heap %lu B", static_cast<unsigned long>(ESP.getFreeHeap()));
-    oled_.drawStr(4, 50, text);
-  } else if (buttons.page() == 3) {
-    oled_.setFont(u8g2_font_5x7_tr);
-    oled_.drawStr(4, 24, "NETWORK");
-    oled_.drawStr(4, 34, network.stateText());
-    // SSIDs are at most 32 bytes, but the display has room for 19 here.
-    // Replace non-ASCII/control bytes and mark truncation explicitly.
-    char name[20] = {};
+    DisplayDiag::drawRow(u8g2, 0, "Uptime", value);
+    DisplayDiag::drawRow(u8g2, 1, "Firmware", firmwareVersion);
+    snprintf(value, sizeof(value), "%lu B", static_cast<unsigned long>(ESP.getFreeHeap()));
+    DisplayDiag::drawRow(u8g2, 2, "Free heap", value);
+    snprintf(value, sizeof(value), "0x%02X", address_);
+    DisplayDiag::drawRow(u8g2, 3, "OLED", value);
+  } else if (page == 3) {
+    snprintf(title, sizeof(title), "NETWORK");
+    DisplayDiag::drawRow(u8g2, 0, "State", network.stateText());
+    // SSIDs are at most 32 bytes. Replace non-ASCII/control bytes; the row
+    // shrinks the font or marks truncation with ".." when it cannot fit.
+    char name[33] = {};
     const char* source = network.ssid();
     uint8_t length = 0;
-    while (length < 19 && source[length]) {
+    while (length < 32 && source[length]) {
       const uint8_t ch = static_cast<uint8_t>(source[length]);
       name[length++] = ch >= 32 && ch <= 126 ? char(ch) : '?';
     }
-    if (length == 19 && source[length]) {
-      name[16] = name[17] = name[18] = '.';
-    }
-    snprintf(text, sizeof(text), "SSID %s", name[0] ? name : "--");
-    oled_.drawStr(4, 44, text);
-    snprintf(text, sizeof(text), "IP %s",
-             network.connected() ? network.ip().toString().c_str() : "--");
-    oled_.drawStr(4, 54, text);
-  } else if (buttons.page() == 4) {
-    oled_.setFont(u8g2_font_5x7_tr);
-    oled_.drawStr(4, 24, "SIGNAL");
+    DisplayDiag::drawRow(u8g2, 1, "SSID", name[0] ? name : "--");
+    snprintf(value, sizeof(value), "%s", network.connected() ? network.ip().toString().c_str() : "--");
+    DisplayDiag::drawRow(u8g2, 2, "IP", value);
+  } else if (page == 4) {
+    snprintf(title, sizeof(title), "SIGNAL");
     if (network.connected()) {
-      snprintf(text, sizeof(text), "RSSI %ld dBm", static_cast<long>(network.rssi()));
-    } else snprintf(text, sizeof(text), "RSSI unavailable");
-    oled_.drawStr(4, 34, text);
-    if (network.connected()) snprintf(text, sizeof(text), "Channel %u", network.channel());
-    else snprintf(text, sizeof(text), "Channel --");
-    oled_.drawStr(4, 44, text);
-    snprintf(text, sizeof(text), "Losses %lu", static_cast<unsigned long>(network.losses()));
-    oled_.drawStr(4, 54, text);
-  } else if (buttons.page() == 5) {
-    oled_.setFont(u8g2_font_5x7_tr);
-    oled_.drawStr(4, 24, "ADDRESSING");
-    snprintf(text, sizeof(text), "Mask %s",
-             network.connected() ? network.subnet().toString().c_str() : "--");
-    oled_.drawStr(4, 34, text);
-    snprintf(text, sizeof(text), "GW   %s",
-             network.connected() ? network.gateway().toString().c_str() : "--");
-    oled_.drawStr(4, 44, text);
-    snprintf(text, sizeof(text), "DNS  %s",
-             network.connected() ? network.dns().toString().c_str() : "--");
-    oled_.drawStr(4, 54, text);
-  } else if (buttons.page() < 10) {
-    oled_.setFont(u8g2_font_5x7_tr);
-    const uint8_t button = buttons.page() - 6;
+      snprintf(value, sizeof(value), "%ld dBm", static_cast<long>(network.rssi()));
+      DisplayDiag::drawBars(u8g2, 32, DisplayDiag::rowBaseline(0),
+                            DisplayDiag::signalBars(static_cast<long>(network.rssi())));
+    } else snprintf(value, sizeof(value), "unavailable");
+    DisplayDiag::drawRow(u8g2, 0, "RSSI", value);
+    if (network.connected()) snprintf(value, sizeof(value), "%u", network.channel());
+    else snprintf(value, sizeof(value), "--");
+    DisplayDiag::drawRow(u8g2, 1, "Channel", value);
+    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(network.losses()));
+    DisplayDiag::drawRow(u8g2, 2, "Losses", value);
+  } else if (page == 5) {
+    snprintf(title, sizeof(title), "ADDRESSING");
+    snprintf(value, sizeof(value), "%s", network.connected() ? network.subnet().toString().c_str() : "--");
+    DisplayDiag::drawRow(u8g2, 0, "Mask", value);
+    snprintf(value, sizeof(value), "%s", network.connected() ? network.gateway().toString().c_str() : "--");
+    DisplayDiag::drawRow(u8g2, 1, "GW", value);
+    snprintf(value, sizeof(value), "%s", network.connected() ? network.dns().toString().c_str() : "--");
+    DisplayDiag::drawRow(u8g2, 2, "DNS", value);
+  } else if (page < 10) {
+    const uint8_t button = page - 6;
     const auto& mapping = commands.mapping(button);
-    snprintf(text, sizeof(text), "B%u %.12s %u slots", button + 1,
-             commands.buttonValid(button) ? mapping.label : "?", static_cast<unsigned>(mapping.count));
-    oled_.drawStr(4, 22, text);
-    if (!commands.buttonValid(button)) oled_.drawStr(4, 34, "Invalid; not activated");
-    else for (uint8_t slot = 0; slot < 4; ++slot) {
-      if (slot >= mapping.count) snprintf(text, sizeof(text), "%u -- empty", slot + 1);
-      else {
-        const auto& trigger = mapping.triggers[slot];
-        const auto& report = commands.report(button, slot);
-        snprintf(text, sizeof(text), "%u %-4s %s %u/%u", slot + 1,
-                 Command::protocolText(trigger.protocol()), trigger.enabled() ? Commands::resultCode(report.result) : "off",
-                 report.destinationSuccess, report.destinationCount);
+    const bool valid = commands.buttonValid(button);
+    snprintf(title, sizeof(title), "B%u %.12s", button + 1, valid ? mapping.label : "?");
+    if (!valid) {
+      DisplayDiag::drawMessage(u8g2, 1, "Invalid config");
+      DisplayDiag::drawMessage(u8g2, 2, "Not activated", u8g2_font_5x7_tr);
+    } else for (uint8_t slot = 0; slot < 4; ++slot) {
+      char index[4];
+      snprintf(index, sizeof(index), "S%u", slot + 1);
+      if (slot >= mapping.count) {
+        DisplayDiag::drawEntry(u8g2, slot, index, "empty", "");
+        continue;
       }
-      oled_.drawStr(4, 30 + slot * 8, text);
+      const auto& trigger = mapping.triggers[slot];
+      const auto& report = commands.report(button, slot);
+      snprintf(text, sizeof(text), "%-4s %u/%u dest", Command::protocolText(trigger.protocol()),
+               report.destinationSuccess, report.destinationCount);
+      DisplayDiag::drawEntry(u8g2, slot, index, text,
+                             trigger.enabled() ? Commands::resultCode(report.result) : "off");
     }
-  } else if (buttons.page() == 10) {
-    oled_.setFont(u8g2_font_5x7_tr);
-    oled_.drawStr(4, 24, "LAST SEND (LOCAL ONLY)");
+  } else if (page == 10) {
+    // Results describe local submission only; delivery is never confirmed.
+    snprintf(title, sizeof(title), "LAST SEND");
     const auto& last = commands.last();
-    if (last.result != Commands::Result::None) {
-      snprintf(text, sizeof(text), "B%u S%u %s", last.button + 1, last.slot + 1, Command::protocolText(last.protocol));
-      oled_.drawStr(4, 34, text);
-      snprintf(text, sizeof(text), "%uB source %u", static_cast<unsigned>(last.length), last.sourcePort);
-      oled_.drawStr(4, 54, text);
-    }
-    oled_.drawStr(4, 44, Commands::resultText(last.result));
-  } else if (buttons.page() == 11) {
-    oled_.setFont(u8g2_font_5x7_tr);
+    const bool any = last.result != Commands::Result::None;
+    if (any) snprintf(value, sizeof(value), "B%u S%u %s", last.button + 1, last.slot + 1,
+                      Command::protocolText(last.protocol));
+    DisplayDiag::drawRow(u8g2, 0, "Trigger", any ? value : "--");
+    DisplayDiag::drawRow(u8g2, 1, "Result", Commands::resultText(last.result));
+    if (any) snprintf(value, sizeof(value), "%u B", static_cast<unsigned>(last.length));
+    DisplayDiag::drawRow(u8g2, 2, "Size", any ? value : "--");
+    if (any) snprintf(value, sizeof(value), "%u", last.sourcePort);
+    DisplayDiag::drawRow(u8g2, 3, "Src port", any ? value : "--");
+  } else if (page == 11) {
+    snprintf(title, sizeof(title), "SEND COUNTERS");
     const auto& counts = commands.counts();
-    snprintf(text, sizeof(text), "Submitted %lu", static_cast<unsigned long>(counts.submitted));
-    oled_.drawStr(4, 24, text);
-    snprintf(text, sizeof(text), "Offline drops %lu", static_cast<unsigned long>(counts.offline));
-    oled_.drawStr(4, 34, text);
-    snprintf(text, sizeof(text), "Local fails %lu", static_cast<unsigned long>(counts.localFailures));
-    oled_.drawStr(4, 44, text);
-    snprintf(text, sizeof(text), "Config drops %lu", static_cast<unsigned long>(counts.invalid));
-    oled_.drawStr(4, 54, text);
-  } else if (buttons.page() == ButtonController::appConnectionPage) {
-    oled_.setFont(u8g2_font_5x7_tr);
-    oled_.drawStr(4, 24, "APP CONNECTION");
-    oled_.drawStr(4, 34, app.authenticated() ? "Authenticated" : app.stateText());
-    if (app.authorizationOpen()&&!app.authenticated()) {
-      snprintf(text,sizeof(text),"Pairing PIN: %06lu",static_cast<unsigned long>(app.passkey()));
-      oled_.drawStr(4,44,text);
-    } else oled_.drawStr(4, 44, app.name());
-    if (app.remainingSeconds(now)) {
-      snprintf(text, sizeof(text), "B3: renew / %lus left",
-               static_cast<unsigned long>(app.remainingSeconds(now)));
-      oled_.drawStr(4, 54, text);
-    } else oled_.drawStr(4, 54, "B3: discover for 120s");
-  } else if (buttons.page() == ButtonController::usbMidiPage) {
-    oled_.setFont(u8g2_font_5x7_tr);
-    oled_.drawStr(4, 24, commands.midi().ready() ? "USB MIDI: Ready" :
-                  commands.midi().mounted() ? "USB: mounted, not ready" : "USB MIDI: Not mounted");
-    snprintf(text, sizeof(text), "Pending %u/16", static_cast<unsigned>(commands.midi().pendingCount()));
-    oled_.drawStr(4, 34, text);
-    snprintf(text, sizeof(text), "Off fail %lu", static_cast<unsigned long>(commands.midi().releaseFailures()));
-    oled_.drawStr(4, 44, text);
-    snprintf(text, sizeof(text), "Off dropped %lu", static_cast<unsigned long>(commands.midi().droppedReleases()));
-    oled_.drawStr(4, 54, text);
+    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(counts.submitted));
+    DisplayDiag::drawRow(u8g2, 0, "Submitted", value);
+    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(counts.offline));
+    DisplayDiag::drawRow(u8g2, 1, "Offline drops", value);
+    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(counts.localFailures));
+    DisplayDiag::drawRow(u8g2, 2, "Local fails", value);
+    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(counts.invalid));
+    DisplayDiag::drawRow(u8g2, 3, "Config drops", value);
+  } else if (page == ButtonController::appConnectionPage) {
+    snprintf(title, sizeof(title), "APP LINK");
+    DisplayDiag::drawRow(u8g2, 0, "Status", app.authenticated() ? "Authenticated" : app.stateText());
+    if (app.authorizationOpen() && !app.authenticated()) {
+      DisplayDiag::drawPin(u8g2, static_cast<unsigned long>(app.passkey()));
+    } else {
+      DisplayDiag::drawRow(u8g2, 1, "Device", app.name());
+    }
+    const unsigned long remaining = app.remainingSeconds(now);
+    if (remaining) {
+      snprintf(value, sizeof(value), "%lus left", remaining);
+      DisplayDiag::drawRow(u8g2, 3, "Window", value);
+      hint = "B3 renew";
+    } else {
+      DisplayDiag::drawRow(u8g2, 3, "Window", "closed");
+      hint = "B3 discover";
+    }
+  } else if (page == ButtonController::usbMidiPage) {
+    snprintf(title, sizeof(title), "USB MIDI");
+    DisplayDiag::drawRow(u8g2, 0, "USB", commands.midi().ready() ? "Ready" :
+                         commands.midi().mounted() ? "Mounted, not ready" : "Not mounted");
+    snprintf(value, sizeof(value), "%u/16", static_cast<unsigned>(commands.midi().pendingCount()));
+    DisplayDiag::drawRow(u8g2, 1, "Pending", value);
+    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(commands.midi().releaseFailures()));
+    DisplayDiag::drawRow(u8g2, 2, "Off failures", value);
+    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(commands.midi().droppedReleases()));
+    DisplayDiag::drawRow(u8g2, 3, "Off dropped", value);
   } else {
-    oled_.setFont(u8g2_font_5x7_tr);
     const uint8_t button = triggerDetail_ / 8, slot = (triggerDetail_ / 2) % 4, half = triggerDetail_ % 2;
     const auto& mapping = commands.mapping(button);
-    snprintf(text, sizeof(text), "B%u S%u / B3 next", button + 1, slot + 1);
-    oled_.drawStr(4, 22, text);
-    if (!commands.buttonValid(button) || slot >= mapping.count) oled_.drawStr(4, 34, "No active configuration");
-    else {
+    hint = "B3 next";
+    if (!commands.buttonValid(button) || slot >= mapping.count) {
+      snprintf(title, sizeof(title), "TRIGGER B%u S%u", button + 1, slot + 1);
+      DisplayDiag::drawMessage(u8g2, 1, "No active");
+      DisplayDiag::drawMessage(u8g2, 2, "configuration");
+    } else {
       const auto& trigger = mapping.triggers[slot];
       const auto& report = commands.report(button, slot);
       if (trigger.protocol() == Command::Protocol::UsbMidi) {
+        snprintf(title, sizeof(title), "B%u S%u MIDI", button + 1, slot + 1);
         const auto* message = trigger.midi();
         const char* type = "?";
         if (message) switch (message->type) {
@@ -254,40 +255,45 @@ void Display::draw(const ButtonController& buttons, const Network& network,
         }
         // Program numbers stay 0-based, matching development settings/wire data.
         if (message && message->type == Midi::Type::ProgramChange)
-          snprintf(text, sizeof(text), "PC ch%u program %u", message->channel, message->data1);
-        else snprintf(text, sizeof(text), "%s ch%u %u/%u", type, message ? message->channel : 0,
+          snprintf(value, sizeof(value), "PC ch%u prg %u", message->channel, message->data1);
+        else snprintf(value, sizeof(value), "%s ch%u %u/%u", type, message ? message->channel : 0,
                       message ? message->data1 : 0, message ? message->data2 : 0);
-        oled_.drawStr(4, 30, text);
-        oled_.drawStr(4, 38, Commands::resultText(report.result));
+        DisplayDiag::drawRow(u8g2, 0, "Msg", value);
+        DisplayDiag::drawRow(u8g2, 1, "Result", Commands::resultText(report.result));
         const auto& release = commands.midi().lastRelease();
         if (release.valid) {
-          snprintf(text, sizeof(text), "Off ch%u note%u", release.channel, release.note);
-          oled_.drawStr(4, 46, text);
-          oled_.drawStr(4, 54, release.result == Midi::Result::Submitted ? "Off: Local submission" : "Off: Local failure");
+          snprintf(value, sizeof(value), "ch%u note %u", release.channel, release.note);
+          DisplayDiag::drawRow(u8g2, 2, "Note off", value);
+          DisplayDiag::drawRow(u8g2, 3, "Off result",
+                               release.result == Midi::Result::Submitted ? "Local submission" : "Local failure");
         }
       } else {
         const auto destinations = commands.destinations(button, slot);
-        if (!destinations.count) oled_.drawStr(4, 34, "Set/fix destination list");
+        snprintf(title, sizeof(title), "B%u S%u %s D%u-%u", button + 1, slot + 1,
+                 Command::protocolText(trigger.protocol()), half * 4 + 1, half * 4 + 4);
+        if (!destinations.count) DisplayDiag::drawMessage(u8g2, 1, "Set/fix destinations");
         for (uint8_t row = 0; row < 4; ++row) {
           const uint8_t index = half * 4 + row;
           if (index >= destinations.count) continue;
           const auto& destination = destinations.items[index];
+          char number[4];
+          snprintf(number, sizeof(number), "%u", index + 1);
           Command::IPv4 ip;
           if (Command::validateDestination(destination, ip) == Command::DestinationStatus::Valid) {
-            snprintf(text, sizeof(text), "%u.%u.%u.%u:%lu %s", ip.octets[0], ip.octets[1], ip.octets[2], ip.octets[3],
-                     static_cast<unsigned long>(destination.port), Commands::resultCode(report.destinations[index]));
-          } else snprintf(text, sizeof(text), "D%u invalid/unset %s", index + 1, Commands::resultCode(report.destinations[index]));
-          oled_.drawStr(4, 30 + row * 8, text);
+            snprintf(text, sizeof(text), "%u.%u.%u.%u:%lu", ip.octets[0], ip.octets[1], ip.octets[2], ip.octets[3],
+                     static_cast<unsigned long>(destination.port));
+          } else snprintf(text, sizeof(text), "invalid/unset");
+          DisplayDiag::drawEntry(u8g2, row, number, text, Commands::resultCode(report.destinations[index]));
         }
       }
     }
   }
 
-
-  // A progress strip remains visible on diagnostic pages as B4 is held.
-  if (hold) oled_.drawBox(4, 55, (hold * 120U) / ButtonController::holdMs, 1);
-  oled_.setFont(u8g2_font_5x7_tr);
-  oled_.drawStr(4, 62, buttons.waitingForRelease() ? "Release all buttons" : "B1< B2>   B4 hold: exit");
+  DisplayDiag::drawHeader(u8g2, title, page + 1, ButtonController::pageCount);
+  // B4 hold progress fills the footer band; the release gate replaces the hint.
+  DisplayDiag::drawFooter(u8g2, hint, buttons.waitingForRelease(),
+                          hold ? (hold * unsigned(DisplayHome::width)) / ButtonController::holdMs : 0);
+  DisplayDiag::end(u8g2);
 }
 
 void Display::update(const ButtonController& buttons, const Network& network,

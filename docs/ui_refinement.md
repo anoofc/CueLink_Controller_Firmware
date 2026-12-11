@@ -113,3 +113,23 @@ Native raster checks cover sent counts, invalid configuration, no triggers, part
 - Native phone keyboard, safe-area/home-indicator insets and accessibility settings on the target iPhone.
 
 The subsequent five-second native OLED boot sequence and its verification are documented in [OLED boot animation](oled_boot_animation.md). The operational-screen layout described above is retained after boot.
+
+## Diagnostics page redesign — 11 December 2026
+
+The 15 B4 diagnostics pages now share one layout (`include/display_diag.h`), replacing per-page hard-coded coordinates and mixed fonts. Page order, B1/B2/B3/B4 controls, the data shown, and all communication are unchanged; the Run-mode home screen and the boot animation are untouched.
+
+| Region | Pixel layout |
+| --- | --- |
+| Title bar | Inverted rounded bar y=0–11; bold `helvB08` page title left, `n/15` counter right |
+| Body | Four 10-pixel rows from y=14; `5x7` label left, value right-aligned in `6x10`, falling back to `5x7`/`4x6`, then `..` truncation |
+| Footer | y=55–63; `◀B1 B2▶` grouped at the left, `B4` + home icon (exit to Run) at the right, optional centred B3 hint (`B3 next`, `B3 renew`, `B3 discover`) |
+| B4 hold | Fills the footer band left to right (XOR, hint stays legible) |
+| Release gate | Footer shows `Release all buttons` |
+
+Page specifics: Live buttons uses taller indicators with B1–B4 captions; Signal adds RSSI bars; App link shows the pairing PIN in a large `logisoso16` numeral; Button pages list S1–S4 as protocol, delivered/total destinations and result code; Trigger detail titles include button, slot, protocol and the visible destination range (D1-4 / D5-8). System also shows the detected OLED I²C address.
+
+`tests/display/diag_test.cpp` (run by `tests/display/run.sh`) renders every page type with worst-case strings (32-byte SSID, 255.255.255.255:65535, longest result texts, 10-digit counters) and asserts that body ink stays inside the margins and between title bar and footer, that the footer stays in bounds, and that framebuffer guard bytes are intact. Review PBMs are written to `.pio/display-review/diag-*.pbm`. Physical OLED readability still requires the hardware.
+
+## Home screen restyle — 11 December 2026
+
+The Run-mode home adopts the diagnostics look: the same inverted 12-pixel title bar (bold `helvB08` CueLink left, RUN right), Wi-Fi state centred in y=14–23 and IP in y=24–31 (`helvR08`, unchanged), the `6x10` feedback band in y=33–42, and taller 27×18 button boxes at y=45. Holding B4 fills the feedback band left to right (XOR) with "Hold: diagnostics", replacing the former one-pixel line; send feedback and "Release buttons" keep their place. Button behaviour, B4 timing and all communication are unchanged. `tests/display/layout_test.cpp` checks the bar and cut-out text, centred state/IP/feedback, clear rows between regions, and the hold fill at 1, 64 and 128 pixels.
