@@ -80,29 +80,26 @@ int main(int argc, char** argv) {
   assert(brand.left == 4 && run.right == 123 && brand.bottom == run.bottom);
   assert(brand.height() >= 8 && brand.top >= 2 && brand.bottom <= DisplayHome::headerHeight - 2);
 
-  const char* states[] = {"Connected", "Connecting...", "Reconnecting...", "Offline"};
+  // The single status line: the IP when connected, otherwise only the state.
+  const char* states[] = {"255.255.255.255", "Connecting...", "Reconnecting...", "Offline"};
   const char* const labels[] = {"AB", "B2", "Long label", "gj"};
   for (unsigned i = 0; i < 4; ++i) {
-    // Test the longest address with EVERY state, plus the no-address rendering.
-    for (const char* ip : {"255.255.255.255", "No IP"}) {
-      memset(pixels, 0, 1024);
-      DisplayHome::drawNetwork(&oled, states[i], ip);
-      centered(bounds(pixels, 0, DisplayHome::statusTop, 128, DisplayHome::statusTop + DisplayHome::statusHeight),
-               0, DisplayHome::statusTop, 128, DisplayHome::statusHeight);
-      centered(bounds(pixels, 0, DisplayHome::ipTop, 128, DisplayHome::ipTop + DisplayHome::ipHeight),
-               0, DisplayHome::ipTop, 128, DisplayHome::ipHeight);
-      assert(bounds(pixels).left >= 4 && bounds(pixels).right <= 123);
-    }
+    memset(pixels, 0, 1024);
+    DisplayHome::drawStatus(&oled, states[i]);
+    const Bounds line = bounds(pixels, 0, DisplayHome::statusTop, 128, DisplayHome::statusTop + DisplayHome::statusHeight);
+    centered(line, 0, DisplayHome::statusTop, 128, DisplayHome::statusHeight);
+    assert(line.left >= 4 && line.right <= 123 && line.bottom - line.top + 1 >= 10);  // Bold helvB10.
+    assert(bounds(pixels).top >= DisplayHome::statusTop);
     for (unsigned pressed : {0U, 15U}) {
       for (const char* feedback : {"", "B1: 4 sent", "B1: Invalid config", "B2: No triggers", "Release buttons", "B4: Partial 1/4"}) {
         memset(pixels, 0, 1024);
-        DisplayHome::draw(&oled, states[i], i == 0 ? "255.255.255.255" : "No IP",
+        DisplayHome::draw(&oled, states[i],
                           labels, pressed, feedback, 0);
         const Bounds below = bounds(pixels, 0, DisplayHome::headerHeight, 128, 64);
         assert(below.left == 4 && below.right == 123 &&
                below.bottom == DisplayHome::buttonTop + DisplayHome::buttonHeight - 1);
         // Clear separating rows between header, state, IP, feedback and buttons.
-        for (int y : {DisplayHome::headerHeight, DisplayHome::headerHeight + 1, DisplayHome::ipTop + DisplayHome::ipHeight,
+        for (int y : {DisplayHome::headerHeight, DisplayHome::headerHeight + 1, DisplayHome::statusTop + DisplayHome::statusHeight,
                       DisplayHome::feedbackTop - 1, DisplayHome::buttonTop - 1})
           assert(bounds(pixels, 0, y, 128, y + 1).right == -1);
         if (*feedback) {
@@ -116,22 +113,26 @@ int main(int argc, char** argv) {
       // B4 hold: the band fills from the left with the text XOR-ed (still legible).
       for (unsigned hold : {1U, 64U, 128U}) {
         memset(pixels, 0, 1024);
-        DisplayHome::draw(&oled, states[i], "No IP", labels, pressed, "", hold);
+        DisplayHome::draw(&oled, states[i], labels, pressed, "", hold);
         const Bounds fill = bounds(pixels, 0, DisplayHome::feedbackTop, 128,
                                    DisplayHome::feedbackTop + DisplayHome::feedbackHeight);
         assert(fill.left == 0 && fill.top == DisplayHome::feedbackTop &&
                fill.bottom == DisplayHome::feedbackTop + DisplayHome::feedbackHeight - 1);
         if (hold == 128) {
           assert(fill.right == 127);
-          assert(cleared(pixels, 0, DisplayHome::feedbackTop, 128,
-                         DisplayHome::feedbackTop + DisplayHome::feedbackHeight).height() >= 7);
+          const Bounds label = cleared(pixels, 0, DisplayHome::feedbackTop, 128,
+                                       DisplayHome::feedbackTop + DisplayHome::feedbackHeight);
+          assert(label.height() >= 7 && label.left >= DisplayHome::margin && label.right <= 123);
+          centered(label, 0, DisplayHome::feedbackTop, 128, DisplayHome::feedbackHeight);
+          assert(label.top > DisplayHome::feedbackTop &&
+                 label.bottom < DisplayHome::feedbackTop + DisplayHome::feedbackHeight - 1);
         }
         assert(bounds(pixels, 0, DisplayHome::feedbackTop - 1, 128, DisplayHome::feedbackTop).right == -1);
         assert(bounds(pixels, 0, DisplayHome::buttonTop - 1, 128, DisplayHome::buttonTop).right == -1);
       }
     }
     memset(pixels, 0, 1024);
-    DisplayHome::draw(&oled, states[i], i == 0 ? "255.255.255.255" : "No IP", labels,
+    DisplayHome::draw(&oled, states[i], labels,
                       1U << i, i == 0 ? "B1: 3 sent" : "", i == 2 ? 70 : 0);
     if (argc > 1) { char name[32]; snprintf(name, sizeof(name), "state-%u", i); capture(pixels, argv[1], name); }
   }
@@ -139,7 +140,7 @@ int main(int argc, char** argv) {
   // Readability regression: sent details use larger glyphs, not a scaled preview.
   u8g2_SetFont(&oled, u8g2_font_4x6_tr);
   const auto oldSent = DisplayHome::measure(&oled, "B1: 4 sent");
-  u8g2_SetFont(&oled, u8g2_font_6x10_tr);
+  u8g2_SetFont(&oled, u8g2_font_helvB08_tr);
   const auto newSent = DisplayHome::measure(&oled, "B1: 4 sent");
   assert(newSent.height() >= 8 && newSent.height() > oldSent.height());
   printf("Sent details: %d -> %d visible pixels, width %d -> %d\n",
@@ -149,7 +150,7 @@ int main(int argc, char** argv) {
   const char* samples[] = {"AB", "A", "B4", "gj", "()", ".", "WXYZ", "long custom", "?", "_"};
   for (const char* sample : samples) {
     char label[5]; DisplayHome::abbreviate(sample, label);
-    u8g2_SetFont(&oled, strlen(label) > 2 ? u8g2_font_5x7_tr : u8g2_font_6x12_tr);
+    DisplayHome::setLabelFont(&oled, label, DisplayHome::buttonHeight);
     const auto text = DisplayHome::measure(&oled, label);
     assert(text.width <= DisplayHome::buttonWidth - 4 && text.height() <= DisplayHome::buttonHeight - 4);
     memset(pixels, 0, 1024);

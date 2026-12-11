@@ -106,11 +106,11 @@ int main(int argc, char** argv) {
   const char* const labels[] = {"AB", "B2", "Long label", "gj"};
   for (const char* state : {"Connected", "Connecting...", "Reconnecting...", "Offline"}) {
     u8g2_ClearBuffer(&oled);
-    DisplayHome::draw(&oled, state, "No IP", labels, 0, "", 0);
+    DisplayHome::draw(&oled, state, labels, 0, "", 0);
     memcpy(expected, pixels, 1024);
     DisplayBoot::draw(&oled, 4999);
     u8g2_ClearBuffer(&oled); // Display::draw clears before drawing the current live values.
-    DisplayHome::draw(&oled, state, "No IP", labels, 0, "", 0);
+    DisplayHome::draw(&oled, state, labels, 0, "", 0);
     assert(memcmp(expected, pixels, 1024) == 0);
   }
   if (argc > 1) for (unsigned elapsed : {0U, 250U, 500U, 750U, 1000U, 1250U, 1500U, 1750U, 4000U, 4750U}) {
@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
 
   if (argc > 1) {
     u8g2_ClearBuffer(&oled);
-    DisplayHome::draw(&oled, "Offline", "No IP", labels, 0, "", 0);
+    DisplayHome::draw(&oled, "Offline", labels, 0, "", 0);
     capture(pixels, argv[1], 5000);
   }
 

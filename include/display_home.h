@@ -9,11 +9,12 @@ namespace DisplayHome {
 constexpr int width = 128, height = 64, margin = 4;
 constexpr int buttonCount = 4, buttonGap = 4;
 constexpr int buttonWidth = (width - 2 * margin - (buttonCount - 1) * buttonGap) / buttonCount;
-// Inverted title bar (shared look with diagnostics), Wi-Fi state, IP, a
-// feedback band that doubles as the B4 hold fill, then the button boxes.
+// Inverted title bar (shared look with diagnostics), one connection line
+// (IP when connected, otherwise the state), a feedback band that doubles as
+// the B4 hold fill, then the button boxes.
 constexpr int headerHeight = 12;
-constexpr int statusTop = 14, statusHeight = 10, ipTop = 24, ipHeight = 8;
-constexpr int feedbackTop = 33, feedbackHeight = 10;
+constexpr int statusTop = 14, statusHeight = 14;
+constexpr int feedbackTop = 31, feedbackHeight = 10;
 constexpr int buttonTop = 45, buttonHeight = 18;
 
 struct TextMetrics {
@@ -77,14 +78,43 @@ inline void drawHeader(u8g2_t* oled) {
   u8g2_SetDrawColor(oled, 1);
 }
 
-inline void drawNetwork(u8g2_t* oled, const char* state, const char* ip) {
-  u8g2_SetFont(oled, u8g2_font_helvR08_tr);
-  centeredLine(oled, state, statusTop, statusHeight);
-  centeredLine(oled, ip, ipTop, ipHeight);
+// Largest bold font in which `text` fits; `out` receives the text shown,
+// truncated with ".." only if even the smallest font is too wide.
+inline void fitLine(u8g2_t* oled, const char* text, int maxWidth, char (&out)[32]) {
+  const uint8_t* fonts[] = {u8g2_font_helvB10_tr, u8g2_font_helvB08_tr};
+  snprintf(out, sizeof(out), "%s", text);
+  for (const uint8_t* font : fonts) {
+    u8g2_SetFont(oled, font);
+    if (measure(oled, out).width <= maxWidth) return;
+  }
+  size_t length = strlen(out);
+  while (length > 2) {
+    out[--length] = '\0';
+    char marked[32];
+    snprintf(marked, sizeof(marked), "%s..", out);
+    if (measure(oled, marked).width <= maxWidth) { snprintf(out, sizeof(out), "%s", marked); return; }
+  }
+}
+
+// One line: the IP address when connected, otherwise the connection state.
+inline void drawStatus(u8g2_t* oled, const char* line) {
+  char shown[32];
+  fitLine(oled, line, width - 2 * margin, shown);
+  centeredLine(oled, shown, statusTop, statusHeight);
 }
 
 inline void abbreviate(const char* label, char (&out)[5]) {
   snprintf(out, sizeof(out), strlen(label) > 4 ? "%.3s." : "%s", label);
+}
+
+// Bold label font that fits a button box (falls back to 5x7 for wide labels).
+inline void setLabelFont(u8g2_t* oled, const char* label, int boxHeight) {
+  const uint8_t* fonts[] = {u8g2_font_helvB10_tr, u8g2_font_helvB08_tr, u8g2_font_5x7_tr};
+  for (const uint8_t* font : fonts) {
+    u8g2_SetFont(oled, font);
+    const TextMetrics m = measure(oled, label);
+    if (m.width <= buttonWidth - 6 && m.height() <= boxHeight - 6) return;
+  }
 }
 
 inline void drawIndicator(u8g2_t* oled, unsigned index, const char* name, bool pressed,
@@ -94,7 +124,7 @@ inline void drawIndicator(u8g2_t* oled, unsigned index, const char* name, bool p
   else u8g2_DrawRFrame(oled, x, top, buttonWidth, boxHeight, 3);
   char label[5];
   abbreviate(name, label);
-  u8g2_SetFont(oled, strlen(label) > 2 ? u8g2_font_5x7_tr : u8g2_font_6x12_tr);
+  setLabelFont(oled, label, boxHeight);
   const TextMetrics text = measure(oled, label);
   u8g2_SetDrawColor(oled, pressed ? 0 : 1);
   if (text.width) u8g2_DrawStr(oled, x + (buttonWidth - text.width) / 2 - text.left,
@@ -103,14 +133,22 @@ inline void drawIndicator(u8g2_t* oled, unsigned index, const char* name, bool p
 }
 
 // holdWidth (0..128) fills the feedback band left to right; XOR keeps its text legible.
-inline void draw(u8g2_t* oled, const char* state, const char* ip,
+inline void draw(u8g2_t* oled, const char* status,
                  const char* const (&labels)[buttonCount], uint8_t pressed,
                  const char* feedback, unsigned holdWidth) {
   drawHeader(oled);
-  drawNetwork(oled, state, ip);
-  const char* band = feedback && *feedback ? feedback : holdWidth ? "Hold: diagnostics" : "";
+  drawStatus(oled, status);
+  // While B4 is held the band is a progress bar with its label centred inside.
+  const char* band = feedback && *feedback ? feedback : "";
+  if (holdWidth) {
+    u8g2_SetFont(oled, u8g2_font_helvB08_tr);
+    band = "DIAGNOSTICS";  // Longest label that fits whole; never truncated.
+    const char* const labels[] = {"HOLD FOR DIAGNOSTICS", "HOLD: DIAGNOSTICS"};
+    for (const char* label : labels)
+      if (measure(oled, label).width <= width - 2 * margin - 4) { band = label; break; }
+  }
   if (*band) {
-    u8g2_SetFont(oled, u8g2_font_6x10_tr);
+    u8g2_SetFont(oled, u8g2_font_helvB08_tr);
     char line[32];
     snprintf(line, sizeof(line), "%s", band);
     while (strlen(line) && u8g2_GetStrWidth(oled, line) > width - 2 * margin)

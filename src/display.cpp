@@ -53,21 +53,42 @@ void Display::logStatus() const {
   else FirmwareSerial.println("[OLED] Unavailable; buttons remain active.");
 }
 
+// Short, plain-word result for the OLED (serial logs keep Commands::resultText).
+// "Sent" means accepted for local transmission; delivery is never confirmed.
+static const char* shortResult(Commands::Result result) {
+  switch (result) {
+    case Commands::Result::None: return "--";
+    case Commands::Result::Submitted: return "Sent";
+    case Commands::Result::Partial: return "Partial";
+    case Commands::Result::WifiUnavailable: return "No Wi-Fi";
+    case Commands::Result::UsbUnavailable: return "No USB";
+    case Commands::Result::InvalidConfiguration: return "Bad config";
+    case Commands::Result::InvalidDestination: return "Bad address";
+    case Commands::Result::InvalidCommand: return "Bad command";
+    case Commands::Result::LocalFailure: return "Send failed";
+    case Commands::Result::SchedulerFull: return "Queue full";
+  }
+  return "Error";
+}
+
 void Display::draw(const ButtonController& buttons, const Network& network,
                     const Commands& commands, const AppConnection& app, uint32_t now) {
   oled_.clearBuffer();
   char text[32];
   const uint32_t hold = buttons.holdElapsed(now);
   if (buttons.mode() == Mode::Run) {
-    const char* state = "Offline";
+    // One line: the IP when connected, otherwise only the connection state.
+    const char* status = "Offline";
     switch (network.state()) {
-      case Network::State::Connected: state = "Connected"; break;
-      case Network::State::Connecting: state = "Connecting..."; break;
-      case Network::State::Reconnecting: state = "Reconnecting..."; break;
+      case Network::State::Connected: status = "Connected"; break;
+      case Network::State::Connecting: status = "Connecting..."; break;
+      case Network::State::Reconnecting: status = "Reconnecting..."; break;
       default: break;
     }
-    const bool validIp = network.connected() && uint32_t(network.ip()) != 0;
-    snprintf(text, sizeof(text), "%s", validIp ? network.ip().toString().c_str() : "No IP");
+    if (network.connected() && uint32_t(network.ip()) != 0) {
+      snprintf(text, sizeof(text), "%s", network.ip().toString().c_str());
+      status = text;
+    }
     const char* labels[DisplayHome::buttonCount];
     uint8_t pressed = 0;
     for (uint8_t i = 0; i < ButtonController::count; ++i) {
@@ -77,17 +98,17 @@ void Display::draw(const ButtonController& buttons, const Network& network,
     char feedback[32] = {};
     if (buttons.waitingForRelease()) snprintf(feedback, sizeof(feedback), "Release buttons");
     else if (commands.feedbackActive()) commands.feedback(feedback, sizeof(feedback));
-    DisplayHome::draw(oled_.getU8g2(), state, text, labels, pressed, feedback,
+    DisplayHome::draw(oled_.getU8g2(), status, labels, pressed, feedback,
                       (hold * unsigned(DisplayHome::width)) / ButtonController::holdMs);
     return;
   }
 
-  // Diagnostics: same pages, controls and data; shared title/row/footer layout.
+  // Diagnostics: same pages, controls and data; large readable rows, fewer items.
   u8g2_t* u8g2 = oled_.getU8g2();
   DisplayDiag::begin(u8g2);
   const uint8_t page = buttons.page();
   char title[24], value[40];
-  const char* hint = "";
+  DisplayDiag::Action action = DisplayDiag::Action::None;
   snprintf(title, sizeof(title), "DIAGNOSTICS");
 
   if (page == 0) {
@@ -96,18 +117,18 @@ void Display::draw(const ButtonController& buttons, const Network& network,
       DisplayHome::drawIndicator(u8g2, i, commands.buttonValid(i) ? commands.mapping(i).label : "?",
                                  buttons.pressed(i), 16, 24);
       snprintf(value, sizeof(value), "B%u", i + 1);
-      u8g2_SetFont(u8g2, u8g2_font_5x7_tr);
+      u8g2_SetFont(u8g2, u8g2_font_helvB08_tr);
       const int x = DisplayHome::margin + i * (DisplayHome::buttonWidth + DisplayHome::buttonGap);
       const DisplayHome::TextMetrics m = DisplayHome::measure(u8g2, value);
-      u8g2_DrawStr(u8g2, x + (DisplayHome::buttonWidth - m.width) / 2 - m.left, 50, value);
+      u8g2_DrawStr(u8g2, x + (DisplayHome::buttonWidth - m.width) / 2 - m.left, 51, value);
     }
   } else if (page == 1) {
     // Counters are run-mode short events only; navigation never increments them.
-    snprintf(title, sizeof(title), "SHORT PRESSES");
+    snprintf(title, sizeof(title), "PRESS COUNT");
     for (uint8_t i = 0; i < ButtonController::count; ++i) {
-      snprintf(text, sizeof(text), "B%u %.10s", i + 1, commands.buttonValid(i) ? commands.mapping(i).label : "?");
+      snprintf(text, sizeof(text), "B%u  %.10s", i + 1, commands.buttonValid(i) ? commands.mapping(i).label : "?");
       snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(buttons.shortPresses(i)));
-      DisplayDiag::drawRow(u8g2, i, text, value);
+      DisplayDiag::drawRow(u8g2, i, text, value, 4);
     }
   } else if (page == 2) {
     snprintf(title, sizeof(title), "SYSTEM");
@@ -118,13 +139,11 @@ void Display::draw(const ButtonController& buttons, const Network& network,
              static_cast<unsigned long>(seconds % 60));
     DisplayDiag::drawRow(u8g2, 0, "Uptime", value);
     DisplayDiag::drawRow(u8g2, 1, "Firmware", firmwareVersion);
-    snprintf(value, sizeof(value), "%lu B", static_cast<unsigned long>(ESP.getFreeHeap()));
-    DisplayDiag::drawRow(u8g2, 2, "Free heap", value);
-    snprintf(value, sizeof(value), "0x%02X", address_);
-    DisplayDiag::drawRow(u8g2, 3, "OLED", value);
+    snprintf(value, sizeof(value), "%lu KB", static_cast<unsigned long>(ESP.getFreeHeap() / 1024));
+    DisplayDiag::drawRow(u8g2, 2, "Free RAM", value);
   } else if (page == 3) {
-    snprintf(title, sizeof(title), "NETWORK");
-    DisplayDiag::drawRow(u8g2, 0, "State", network.stateText());
+    snprintf(title, sizeof(title), "WI-FI");
+    DisplayDiag::drawRow(u8g2, 0, "Status", network.stateText());
     // SSIDs are at most 32 bytes. Replace non-ASCII/control bytes; the row
     // shrinks the font or marks truncation with ".." when it cannot fit.
     char name[33] = {};
@@ -134,144 +153,137 @@ void Display::draw(const ButtonController& buttons, const Network& network,
       const uint8_t ch = static_cast<uint8_t>(source[length]);
       name[length++] = ch >= 32 && ch <= 126 ? char(ch) : '?';
     }
-    DisplayDiag::drawRow(u8g2, 1, "SSID", name[0] ? name : "--");
+    DisplayDiag::drawRow(u8g2, 1, "Network", name[0] ? name : "--");
     snprintf(value, sizeof(value), "%s", network.connected() ? network.ip().toString().c_str() : "--");
     DisplayDiag::drawRow(u8g2, 2, "IP", value);
   } else if (page == 4) {
     snprintf(title, sizeof(title), "SIGNAL");
     if (network.connected()) {
       snprintf(value, sizeof(value), "%ld dBm", static_cast<long>(network.rssi()));
-      DisplayDiag::drawBars(u8g2, 32, DisplayDiag::rowBaseline(0),
+      DisplayDiag::drawBars(u8g2, 40, DisplayDiag::rowBaseline(0),
                             DisplayDiag::signalBars(static_cast<long>(network.rssi())));
-    } else snprintf(value, sizeof(value), "unavailable");
-    DisplayDiag::drawRow(u8g2, 0, "RSSI", value);
+    } else snprintf(value, sizeof(value), "--");
+    DisplayDiag::drawRow(u8g2, 0, "Signal", value);
     if (network.connected()) snprintf(value, sizeof(value), "%u", network.channel());
     else snprintf(value, sizeof(value), "--");
     DisplayDiag::drawRow(u8g2, 1, "Channel", value);
     snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(network.losses()));
-    DisplayDiag::drawRow(u8g2, 2, "Losses", value);
+    DisplayDiag::drawRow(u8g2, 2, "Dropouts", value);
   } else if (page == 5) {
     snprintf(title, sizeof(title), "ADDRESSING");
     snprintf(value, sizeof(value), "%s", network.connected() ? network.subnet().toString().c_str() : "--");
     DisplayDiag::drawRow(u8g2, 0, "Mask", value);
     snprintf(value, sizeof(value), "%s", network.connected() ? network.gateway().toString().c_str() : "--");
-    DisplayDiag::drawRow(u8g2, 1, "GW", value);
+    DisplayDiag::drawRow(u8g2, 1, "Router", value);
     snprintf(value, sizeof(value), "%s", network.connected() ? network.dns().toString().c_str() : "--");
     DisplayDiag::drawRow(u8g2, 2, "DNS", value);
   } else if (page < 10) {
     const uint8_t button = page - 6;
     const auto& mapping = commands.mapping(button);
     const bool valid = commands.buttonValid(button);
-    snprintf(title, sizeof(title), "B%u %.12s", button + 1, valid ? mapping.label : "?");
+    snprintf(title, sizeof(title), "B%u %.12s", button + 1, valid ? mapping.label : "");
     if (!valid) {
-      DisplayDiag::drawMessage(u8g2, 1, "Invalid config");
-      DisplayDiag::drawMessage(u8g2, 2, "Not activated", u8g2_font_5x7_tr);
-    } else for (uint8_t slot = 0; slot < 4; ++slot) {
+      DisplayDiag::drawMessage(u8g2, 0, "Invalid config");
+      DisplayDiag::drawMessage(u8g2, 1, "Not active", u8g2_font_helvR08_tr);
+    } else if (!mapping.count) {
+      DisplayDiag::drawMessage(u8g2, 1, "No triggers");
+    } else for (uint8_t slot = 0; slot < mapping.count && slot < 4; ++slot) {
       char index[4];
-      snprintf(index, sizeof(index), "S%u", slot + 1);
-      if (slot >= mapping.count) {
-        DisplayDiag::drawEntry(u8g2, slot, index, "empty", "");
-        continue;
-      }
+      snprintf(index, sizeof(index), "%u", slot + 1);
       const auto& trigger = mapping.triggers[slot];
       const auto& report = commands.report(button, slot);
-      snprintf(text, sizeof(text), "%-4s %u/%u dest", Command::protocolText(trigger.protocol()),
-               report.destinationSuccess, report.destinationCount);
-      DisplayDiag::drawEntry(u8g2, slot, index, text,
-                             trigger.enabled() ? Commands::resultCode(report.result) : "off");
+      DisplayDiag::drawEntry(u8g2, slot, 4, index, Command::protocolText(trigger.protocol()),
+                             trigger.enabled() ? shortResult(report.result) : "Off");
     }
   } else if (page == 10) {
     // Results describe local submission only; delivery is never confirmed.
     snprintf(title, sizeof(title), "LAST SEND");
     const auto& last = commands.last();
-    const bool any = last.result != Commands::Result::None;
-    if (any) snprintf(value, sizeof(value), "B%u S%u %s", last.button + 1, last.slot + 1,
-                      Command::protocolText(last.protocol));
-    DisplayDiag::drawRow(u8g2, 0, "Trigger", any ? value : "--");
-    DisplayDiag::drawRow(u8g2, 1, "Result", Commands::resultText(last.result));
-    if (any) snprintf(value, sizeof(value), "%u B", static_cast<unsigned>(last.length));
-    DisplayDiag::drawRow(u8g2, 2, "Size", any ? value : "--");
-    if (any) snprintf(value, sizeof(value), "%u", last.sourcePort);
-    DisplayDiag::drawRow(u8g2, 3, "Src port", any ? value : "--");
+    if (last.result == Commands::Result::None) {
+      DisplayDiag::drawMessage(u8g2, 1, "Nothing sent yet", u8g2_font_helvB08_tr);
+    } else {
+      snprintf(value, sizeof(value), "B%u T%u  %s", last.button + 1, last.slot + 1,
+               Command::protocolText(last.protocol));
+      DisplayDiag::drawRow(u8g2, 0, "Trigger", value);
+      DisplayDiag::drawRow(u8g2, 1, "Result", shortResult(last.result));
+      snprintf(value, sizeof(value), "%u bytes", static_cast<unsigned>(last.length));
+      DisplayDiag::drawRow(u8g2, 2, "Size", value);
+    }
   } else if (page == 11) {
-    snprintf(title, sizeof(title), "SEND COUNTERS");
+    snprintf(title, sizeof(title), "SEND TOTALS");
     const auto& counts = commands.counts();
     snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(counts.submitted));
-    DisplayDiag::drawRow(u8g2, 0, "Submitted", value);
+    DisplayDiag::drawRow(u8g2, 0, "Sent", value);
     snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(counts.offline));
-    DisplayDiag::drawRow(u8g2, 1, "Offline drops", value);
-    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(counts.localFailures));
-    DisplayDiag::drawRow(u8g2, 2, "Local fails", value);
-    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(counts.invalid));
-    DisplayDiag::drawRow(u8g2, 3, "Config drops", value);
+    DisplayDiag::drawRow(u8g2, 1, "Offline", value);
+    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(counts.localFailures + counts.invalid));
+    DisplayDiag::drawRow(u8g2, 2, "Errors", value);
   } else if (page == ButtonController::appConnectionPage) {
     snprintf(title, sizeof(title), "APP LINK");
-    DisplayDiag::drawRow(u8g2, 0, "Status", app.authenticated() ? "Authenticated" : app.stateText());
+    const unsigned long remaining = app.remainingSeconds(now);
     if (app.authorizationOpen() && !app.authenticated()) {
+      snprintf(value, sizeof(value), "%lus left", remaining);
+      DisplayDiag::drawRow(u8g2, 0, "Pairing", remaining ? value : "Open");
       DisplayDiag::drawPin(u8g2, static_cast<unsigned long>(app.passkey()));
     } else {
-      DisplayDiag::drawRow(u8g2, 1, "Device", app.name());
+      DisplayDiag::drawRow(u8g2, 0, "Status", app.authenticated() ? "Paired" : app.stateText());
+      DisplayDiag::drawRow(u8g2, 1, "Name", app.name());
+      if (remaining) snprintf(value, sizeof(value), "%lus left", remaining);
+      DisplayDiag::drawRow(u8g2, 2, "Pairing", remaining ? value : "Closed");
     }
-    const unsigned long remaining = app.remainingSeconds(now);
-    if (remaining) {
-      snprintf(value, sizeof(value), "%lus left", remaining);
-      DisplayDiag::drawRow(u8g2, 3, "Window", value);
-      hint = "B3 renew";
-    } else {
-      DisplayDiag::drawRow(u8g2, 3, "Window", "closed");
-      hint = "B3 discover";
-    }
+    action = remaining ? DisplayDiag::Action::Renew : DisplayDiag::Action::Pair;
   } else if (page == ButtonController::usbMidiPage) {
     snprintf(title, sizeof(title), "USB MIDI");
     DisplayDiag::drawRow(u8g2, 0, "USB", commands.midi().ready() ? "Ready" :
-                         commands.midi().mounted() ? "Mounted, not ready" : "Not mounted");
-    snprintf(value, sizeof(value), "%u/16", static_cast<unsigned>(commands.midi().pendingCount()));
-    DisplayDiag::drawRow(u8g2, 1, "Pending", value);
-    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(commands.midi().releaseFailures()));
-    DisplayDiag::drawRow(u8g2, 2, "Off failures", value);
-    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(commands.midi().droppedReleases()));
-    DisplayDiag::drawRow(u8g2, 3, "Off dropped", value);
+                         commands.midi().mounted() ? "Not ready" : "Unplugged");
+    snprintf(value, sizeof(value), "%u / 16", static_cast<unsigned>(commands.midi().pendingCount()));
+    DisplayDiag::drawRow(u8g2, 1, "Queued", value);
+    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(commands.midi().releaseFailures() +
+                                                                    commands.midi().droppedReleases()));
+    DisplayDiag::drawRow(u8g2, 2, "Off errors", value);
   } else {
     const uint8_t button = triggerDetail_ / 8, slot = (triggerDetail_ / 2) % 4, half = triggerDetail_ % 2;
     const auto& mapping = commands.mapping(button);
-    hint = "B3 next";
+    action = DisplayDiag::Action::Next;
     if (!commands.buttonValid(button) || slot >= mapping.count) {
-      snprintf(title, sizeof(title), "TRIGGER B%u S%u", button + 1, slot + 1);
-      DisplayDiag::drawMessage(u8g2, 1, "No active");
-      DisplayDiag::drawMessage(u8g2, 2, "configuration");
+      snprintf(title, sizeof(title), "B%u T%u", button + 1, slot + 1);
+      DisplayDiag::drawMessage(u8g2, 1, "Not set up");
     } else {
       const auto& trigger = mapping.triggers[slot];
       const auto& report = commands.report(button, slot);
       if (trigger.protocol() == Command::Protocol::UsbMidi) {
-        snprintf(title, sizeof(title), "B%u S%u MIDI", button + 1, slot + 1);
+        snprintf(title, sizeof(title), "B%u T%u  MIDI", button + 1, slot + 1);
         const auto* message = trigger.midi();
         const char* type = "?";
         if (message) switch (message->type) {
-          case Midi::Type::NotePulse: type = "Pulse"; break;
-          case Midi::Type::NoteOn: type = "On"; break;
-          case Midi::Type::NoteOff: type = "Off"; break;
+          case Midi::Type::NotePulse: type = "Note"; break;
+          case Midi::Type::NoteOn: type = "Note on"; break;
+          case Midi::Type::NoteOff: type = "Note off"; break;
           case Midi::Type::ControlChange: type = "CC"; break;
           case Midi::Type::ProgramChange: type = "PC"; break;
         }
         // Program numbers stay 0-based, matching development settings/wire data.
         if (message && message->type == Midi::Type::ProgramChange)
-          snprintf(value, sizeof(value), "PC ch%u prg %u", message->channel, message->data1);
-        else snprintf(value, sizeof(value), "%s ch%u %u/%u", type, message ? message->channel : 0,
-                      message ? message->data1 : 0, message ? message->data2 : 0);
-        DisplayDiag::drawRow(u8g2, 0, "Msg", value);
-        DisplayDiag::drawRow(u8g2, 1, "Result", Commands::resultText(report.result));
+          snprintf(value, sizeof(value), "PC %u  ch %u", message->data1, message->channel);
+        else snprintf(value, sizeof(value), "%s %u  ch %u", type, message ? message->data1 : 0,
+                      message ? message->channel : 0);
+        DisplayDiag::drawRow(u8g2, 0, "Send", value);
+        DisplayDiag::drawRow(u8g2, 1, "Result", shortResult(report.result));
         const auto& release = commands.midi().lastRelease();
         if (release.valid) {
-          snprintf(value, sizeof(value), "ch%u note %u", release.channel, release.note);
-          DisplayDiag::drawRow(u8g2, 2, "Note off", value);
-          DisplayDiag::drawRow(u8g2, 3, "Off result",
-                               release.result == Midi::Result::Submitted ? "Local submission" : "Local failure");
+          snprintf(value, sizeof(value), "%u  %s", release.note,
+                   release.result == Midi::Result::Submitted ? "Sent" : "Failed");
+          DisplayDiag::drawRow(u8g2, 2, "Last off", value);
         }
       } else {
         const auto destinations = commands.destinations(button, slot);
-        snprintf(title, sizeof(title), "B%u S%u %s D%u-%u", button + 1, slot + 1,
-                 Command::protocolText(trigger.protocol()), half * 4 + 1, half * 4 + 4);
-        if (!destinations.count) DisplayDiag::drawMessage(u8g2, 1, "Set/fix destinations");
+        if (destinations.count > 4)
+          snprintf(title, sizeof(title), "B%u T%u  %s  %u/2", button + 1, slot + 1,
+                   Command::protocolText(trigger.protocol()), half + 1);
+        else snprintf(title, sizeof(title), "B%u T%u  %s", button + 1, slot + 1,
+                      Command::protocolText(trigger.protocol()));
+        if (!destinations.count) DisplayDiag::drawMessage(u8g2, 1, "No destinations", u8g2_font_helvB08_tr);
+        else if (half * 4 >= destinations.count) DisplayDiag::drawMessage(u8g2, 1, "No more destinations", u8g2_font_helvR08_tr);
         for (uint8_t row = 0; row < 4; ++row) {
           const uint8_t index = half * 4 + row;
           if (index >= destinations.count) continue;
@@ -282,16 +294,19 @@ void Display::draw(const ButtonController& buttons, const Network& network,
           if (Command::validateDestination(destination, ip) == Command::DestinationStatus::Valid) {
             snprintf(text, sizeof(text), "%u.%u.%u.%u:%lu", ip.octets[0], ip.octets[1], ip.octets[2], ip.octets[3],
                      static_cast<unsigned long>(destination.port));
-          } else snprintf(text, sizeof(text), "invalid/unset");
-          DisplayDiag::drawEntry(u8g2, row, number, text, Commands::resultCode(report.destinations[index]));
+          } else snprintf(text, sizeof(text), "Not set");
+          const Commands::Result result = report.destinations[index];
+          const DisplayDiag::Mark mark = result == Commands::Result::None ? DisplayDiag::Mark::None :
+              result == Commands::Result::Submitted ? DisplayDiag::Mark::Ok : DisplayDiag::Mark::Fail;
+          DisplayDiag::drawEntry(u8g2, row, 4, number, text, "", &mark);
         }
       }
     }
   }
 
   DisplayDiag::drawHeader(u8g2, title, page + 1, ButtonController::pageCount);
-  // B4 hold progress fills the footer band; the release gate replaces the hint.
-  DisplayDiag::drawFooter(u8g2, hint, buttons.waitingForRelease(),
+  // B4 hold turns the footer into a labelled progress bar; the release gate replaces it.
+  DisplayDiag::drawFooter(u8g2, action, buttons.waitingForRelease(),
                           hold ? (hold * unsigned(DisplayHome::width)) / ButtonController::holdMs : 0);
   DisplayDiag::end(u8g2);
 }

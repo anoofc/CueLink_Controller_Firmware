@@ -133,3 +133,31 @@ Page specifics: Live buttons uses taller indicators with B1–B4 captions; Signa
 ## Home screen restyle — 11 December 2026
 
 The Run-mode home adopts the diagnostics look: the same inverted 12-pixel title bar (bold `helvB08` CueLink left, RUN right), Wi-Fi state centred in y=14–23 and IP in y=24–31 (`helvR08`, unchanged), the `6x10` feedback band in y=33–42, and taller 27×18 button boxes at y=45. Holding B4 fills the feedback band left to right (XOR) with "Hold: diagnostics", replacing the former one-pixel line; send feedback and "Release buttons" keep their place. Button behaviour, B4 timing and all communication are unchanged. `tests/display/layout_test.cpp` checks the bar and cut-out text, centred state/IP/feedback, clear rows between regions, and the hold fill at 1, 64 and 128 pixels.
+
+## Readability pass — 11 December 2026
+
+Home: connection state and IP are combined into one centred line in bold `helvB10` (fallback `helvB08`). Connected shows only the IP; Connecting…, Reconnecting… and Offline show only the state. Feedback uses bold `helvB08`; button labels use the largest bold font that fits the box (`helvB10`, `helvB08`, then `5x7`).
+
+Diagnostics: pixel fonts are replaced by regular `helvR08` labels and bold `helvB08` values. Most pages show three 13-pixel rows (lists use four 10-pixel rows). Information is reduced to what is useful at a glance:
+
+| Page | Shown |
+| --- | --- |
+| Press count | B1–B4 name and short-press count |
+| System | Uptime, firmware, free RAM (KB) |
+| Wi-Fi | Status, network name, IP |
+| Signal | Signal (bars + dBm), channel, dropouts |
+| Addressing | Mask, router, DNS |
+| B1–B4 | Each trigger: number, protocol, result word (Sent, No Wi-Fi, Bad address, Off …) |
+| Last send | Trigger, result word, size — or "Nothing sent yet" |
+| Send totals | Sent, offline, errors (local failures + invalid config) |
+| App link | Status, name, pairing window; while pairing: time left and a large PIN |
+| USB MIDI | USB state, queued notes, note-off errors (failures + dropped) |
+| Trigger detail | Destinations with ✓ (sent), ✗ (failed/invalid) or – (not attempted); MIDI message, result, last note-off |
+
+Result words are a display-only mapping in `src/display.cpp`; `Commands::resultText` (serial logs) and all communication are unchanged.
+
+## B3 icons and centred hold labels — 11 December 2026
+
+- B3 actions in the diagnostics footer are shown as `B3` plus a 7×7 icon instead of words: refresh arrow (renew pairing window), Bluetooth rune (open pairing), skip-forward ▶| (next trigger detail).
+- Holding B4 turns the bar into a progress bar with a single caps label centred inside it (no descenders, 1-pixel clearance top and bottom): "HOLD: DIAGNOSTICS" in the 10-pixel home band (y=31–40; the longest label that fits whole is chosen) and "HOLD TO EXIT" in the 10-pixel diagnostics footer (y=54–63). The XOR fill keeps the label legible as it passes.
+- Raster tests assert the label is horizontally and vertically centred in the full bar and never touches its edges.
